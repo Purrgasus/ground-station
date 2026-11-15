@@ -51,8 +51,10 @@ void SimulatedAircraft::start() {
   timer_.start();
 
   QTimer::singleShot(300, this, [this] {
-    if (isRunning())
+    if (isRunning()) {
       emit gainsReported(gains_);
+      emit reverseReported(reverse_);
+    }
   });
 }
 
@@ -107,6 +109,16 @@ void SimulatedAircraft::setGains(const PidGains &gains) {
   deliver("Set gains", [this, gains]() -> QString {
     gains_ = gains;
     emit gainsReported(gains_);
+    return {};
+  });
+}
+
+void SimulatedAircraft::setReverse(uint8_t reverse) {
+  deliver("Set servo direction", [this, reverse]() -> QString {
+    if (isArmed(state_))
+      return "disarm first";
+    reverse_ = reverse & REVERSE_ALL;
+    emit reverseReported(reverse_);
     return {};
   });
 }
@@ -234,10 +246,11 @@ void SimulatedAircraft::step() {
     pitchCorrection = stickPitch * 12;
     rollCorrection = stickRoll * 8;
   }
-  s.elevator = pulse(pitchCorrection);
-  s.aileronL = pulse(rollCorrection);
-  s.aileronR = pulse(-rollCorrection);
-  s.rudder = pulse(turnRate * 4);
+  auto sign = [this](uint8_t bit) { return (reverse_ & bit) ? -1.0 : 1.0; };
+  s.elevator = pulse(sign(REVERSE_ELEVATOR) * pitchCorrection);
+  s.aileronL = pulse(sign(REVERSE_AILERON_LEFT) * rollCorrection);
+  s.aileronR = pulse(sign(REVERSE_AILERON_RIGHT) * -rollCorrection);
+  s.rudder = pulse(sign(REVERSE_RUDDER) * turnRate * 4);
   s.throttle = static_cast<uint16_t>(1000 + throttle_ * 1000);
 
   s.batteryV = static_cast<float>(batteryV_);

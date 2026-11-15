@@ -1,5 +1,6 @@
 #include "widgets/TuningPanel.hpp"
 
+#include <QCheckBox>
 #include <QDoubleSpinBox>
 #include <QGridLayout>
 #include <QHBoxLayout>
@@ -74,6 +75,25 @@ TuningPanel::TuningPanel(QWidget *parent) : QWidget(parent) {
   status_->setFont(theme::font(11));
   status_->setWordWrap(true);
   layout->addWidget(status_);
+  layout->addSpacing(20);
+
+  auto *directionHeading = new QLabel("Servo direction", this);
+  directionHeading->setFont(theme::font(13, QFont::DemiBold));
+  layout->addWidget(directionHeading);
+  const char *servos[] = {"Reverse elevator", "Reverse left aileron", "Reverse right aileron",
+                          "Reverse rudder"};
+  for (std::size_t i = 0; i < reverse_.size(); ++i) {
+    reverse_[i] = new QCheckBox(servos[i], this);
+    reverse_[i]->setToolTip("Only while disarmed. Save to Flash keeps it after a reboot.");
+    layout->addWidget(reverse_[i]);
+    connect(reverse_[i], &QCheckBox::toggled, this, [this] {
+      uint8_t mask = 0;
+      for (std::size_t j = 0; j < reverse_.size(); ++j)
+        if (reverse_[j]->isChecked())
+          mask |= static_cast<uint8_t>(1u << j);
+      emit reverseRequested(mask);
+    });
+  }
   layout->addStretch();
 
   connect(applyButton_, &QPushButton::clicked, this, [this] { emit applyRequested(edited()); });
@@ -90,6 +110,20 @@ void TuningPanel::setReportedGains(const PidGains &gains) {
   for (std::size_t i = 0; i < spins_.size(); ++i) {
     const QSignalBlocker blocker(spins_[i]);
     spins_[i]->setValue(values[i]);
+  }
+  updateState();
+}
+
+void TuningPanel::setReportedReverse(uint8_t reverse) {
+  reportedReverse_ = reverse;
+  haveReverse_ = true;
+  revertReverse();
+}
+
+void TuningPanel::revertReverse() {
+  for (std::size_t i = 0; i < reverse_.size(); ++i) {
+    const QSignalBlocker blocker(reverse_[i]);
+    reverse_[i]->setChecked(reportedReverse_ & (1u << i));
   }
   updateState();
 }
@@ -124,6 +158,8 @@ void TuningPanel::updateState() {
   applyButton_->setEnabled(live_ && dirty);
   revertButton_->setEnabled(dirty);
   saveButton_->setEnabled(live_ && haveReported_ && !dirty);
+  for (auto *box : reverse_)
+    box->setEnabled(live_ && haveReverse_);
 
   if (!haveReported_) {
     statusLevel_ = theme::Level::Off;

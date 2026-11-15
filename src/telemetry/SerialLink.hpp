@@ -29,11 +29,13 @@ public slots:
   void setMode(FlightState mode);
   void setGains(const PidGains &gains);
   void saveGains();
+  void setReverse(uint8_t reverse);
   void setSticks(const Sticks &sticks);
 
 signals:
   void telemetry(const TelemetrySample &sample);
   void gainsReported(const PidGains &gains);
+  void reverseReported(uint8_t reverse);
   void commandResult(const QString &command, bool accepted,
                      const QString &rejection);
   void failed(const QString &error);

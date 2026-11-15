@@ -126,6 +126,13 @@ void SerialLink::sendUplink() {
     send(encodeHeartbeat(txSeq_++));
 }
 
+void SerialLink::setReverse(uint8_t reverse) {
+  CommandRequest request;
+  request.command = CMD_SET_REVERSE;
+  request.reverse = reverse;
+  sendCommand("Set servo direction", request);
+}
+
 void SerialLink::saveGains() {
   CommandRequest request;
   request.command = CMD_SAVE_CONFIG;
@@ -216,6 +223,7 @@ void SerialLink::handleReply(const Packet &packet) {
 
   if (reply.hasGains) {
     emit gainsReported(toGains(reply.gains));
+    emit reverseReported(reply.reverse);
     if (reply.command == CMD_GET_CONFIG) {
       haveGains_ = true;
       configRequest_.stop();

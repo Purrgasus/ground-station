@@ -6,6 +6,7 @@
 #include <functional>
 #include <random>
 
+#include "protocol/command.hpp"
 #include "protocol/sticks.hpp"
 #include "telemetry/Telemetry.hpp"
 
@@ -24,11 +25,13 @@ public slots:
   void setMode(FlightState mode);
   void setGains(const PidGains &gains);
   void saveGains();
+  void setReverse(uint8_t reverse);
   void setSticks(const Sticks &sticks);
 
 signals:
   void telemetry(const TelemetrySample &sample);
   void gainsReported(const PidGains &gains);
+  void reverseReported(uint8_t reverse);
   void commandResult(const QString &command, bool accepted,
                      const QString &rejection);
 
@@ -53,6 +56,7 @@ private:
   Sticks sticks_;
   double sticksAt_ = -1;
   bool throttleUsed_ = false;
+  uint8_t reverse_ = 0;
   double soc_ = 0; // battery state of charge, 0..1
   double batteryV_ = 0;
   double throttle_ = 0; // 0..1

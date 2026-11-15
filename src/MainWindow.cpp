@@ -43,6 +43,7 @@ constexpr int kTargetFps = 120;
 constexpr int kRefreshMs = 1000 / kTargetFps;
 constexpr int kTextRefreshMs = 100;
 constexpr int kCommandTimeoutMs = 1000;
+constexpr const char *kReverseCommand = "Set servo direction";
 constexpr qreal kGlassRadius = 16;
 constexpr int kSidebarWidth = 272;
 constexpr int kGlassInset = 8;
@@ -403,6 +404,8 @@ void MainWindow::wireUp() {
   });
   connect(sim_, &SimulatedAircraft::gainsReported, tuning_,
           &TuningPanel::setReportedGains);
+  connect(sim_, &SimulatedAircraft::reverseReported, tuning_,
+          &TuningPanel::setReportedReverse);
   connect(sim_, &SimulatedAircraft::commandResult, this,
           &MainWindow::onCommandResult);
   connect(events_, &EventDetector::detected, log_, &EventLog::add);
@@ -412,6 +415,8 @@ void MainWindow::wireUp() {
 
   connect(serial_, &SerialLink::gainsReported, tuning_,
           &TuningPanel::setReportedGains);
+  connect(serial_, &SerialLink::reverseReported, tuning_,
+          &TuningPanel::setReportedReverse);
   connect(serial_, &SerialLink::commandResult, this,
           &MainWindow::onCommandResult);
 
@@ -455,6 +460,11 @@ void MainWindow::wireUp() {
                                 : serial_->setGains(gains);
             });
           });
+  connect(tuning_, &TuningPanel::reverseRequested, this, [this](uint8_t reverse) {
+    sendCommand(kReverseCommand, [this, reverse] {
+      sim_->isRunning() ? sim_->setReverse(reverse) : serial_->setReverse(reverse);
+    });
+  });
   connect(tuning_, &TuningPanel::saveRequested, this, [this] {
     sendCommand("Save to flash", [this] {
       sim_->isRunning() ? sim_->saveGains() : serial_->saveGains();
@@ -831,6 +841,8 @@ void MainWindow::onCommandResult(const QString &command, bool accepted,
     return; // a late reply to a command that already timed out
   commandTimeout_->stop();
   pendingCommand_.clear();
+  if (!accepted && command == kReverseCommand)
+    tuning_->revertReverse();
 
   if (accepted) {
     commands_->setCommandStatus(command + ": done", theme::Level::Off);
@@ -844,6 +856,8 @@ void MainWindow::onCommandResult(const QString &command, bool accepted,
 }
 
 void MainWindow::onCommandTimeout() {
+  if (pendingCommand_ == kReverseCommand)
+    tuning_->revertReverse();
   commands_->setCommandStatus(pendingCommand_ +
                                   ": no reply. It may not have arrived.",
                               theme::Level::Crit);

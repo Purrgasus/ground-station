@@ -6,6 +6,7 @@
 #include "Theme.hpp"
 #include "telemetry/Telemetry.hpp"
 
+class QCheckBox;
 class QDoubleSpinBox;
 class QLabel;
 class QPushButton;
@@ -17,11 +18,14 @@ public:
 
   void setReportedGains(const PidGains &gains);
   void setLinkLive(bool live);
+  void setReportedReverse(uint8_t reverse);
+  void revertReverse();
   void refreshColors();
 
 signals:
   void applyRequested(const PidGains &gains);
   void saveRequested();
+  void reverseRequested(uint8_t reverse);
 
 private:
   PidGains edited() const;
@@ -34,6 +38,9 @@ private:
   QPushButton *revertButton_;
   QPushButton *saveButton_;
   QLabel *status_;
+  std::array<QCheckBox *, 4> reverse_;
+  uint8_t reportedReverse_ = 0;
+  bool haveReverse_ = false;
   theme::Level statusLevel_ = theme::Level::Off;
   PidGains reported_;
   bool haveReported_ = false;
