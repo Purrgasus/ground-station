@@ -22,7 +22,7 @@ file(GLOB_RECURSE SRC CONFIGURE_DEPENDS src/*.cpp src/*.hpp)
 # Native window chrome (glass, transparent title bar) is AppKit code in Objective-C++
 if(APPLE)
   enable_language(OBJCXX)
-  list(APPEND SRC src/platform/NativeWindow_mac.mm)
+  list(APPEND SRC src/platform/NativeWindow_mac.mm src/platform/Gamepad_mac.mm)
 endif()
 
 qt_add_executable(ground-station ${SRC})
@@ -33,5 +33,5 @@ set_target_properties(ground-station PROPERTIES MACOSX_BUNDLE ON)
 
 target_link_libraries(ground-station PRIVATE Qt6::Widgets Qt6::SerialPort uav::protocol)
 if(APPLE)
-  target_link_libraries(ground-station PRIVATE "-framework AppKit")
+  target_link_libraries(ground-station PRIVATE "-framework AppKit" "-framework GameController")
 endif()

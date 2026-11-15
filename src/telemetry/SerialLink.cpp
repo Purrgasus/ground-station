@@ -5,7 +5,9 @@
 
 namespace {
 
-constexpr int kHeartbeatMs = 100;
+constexpr int kUplinkMs = 20;
+constexpr int kHeartbeatEvery = 5;
+constexpr qint64 kSticksTimeoutMs = 100;
 constexpr int kConfigRetryMs = 1000;
 constexpr qint64 kStatusTimeoutMs = 1000;
 
@@ -23,6 +25,8 @@ QString reasonText(uint8_t reason) {
     return "failed on the aircraft";
   case REASON_LOW_BATTERY:
     return "battery too low or not connected";
+  case REASON_THROTTLE_UP:
+    return "throttle not at zero";
   default:
     return "rejected";
   }
@@ -45,9 +49,9 @@ SerialLink::SerialLink(QObject *parent) : QObject(parent) {
             emit failed(message);
           });
 
-  heartbeat_.setInterval(kHeartbeatMs);
-  connect(&heartbeat_, &QTimer::timeout, this,
-          [this] { send(encodeHeartbeat(txSeq_++)); });
+  heartbeat_.setInterval(kUplinkMs);
+  heartbeat_.setTimerType(Qt::PreciseTimer);
+  connect(&heartbeat_, &QTimer::timeout, this, &SerialLink::sendUplink);
 
   configRequest_.setInterval(kConfigRetryMs);
   connect(&configRequest_, &QTimer::timeout, this, [this] {
@@ -63,6 +67,7 @@ bool SerialLink::open(const QString &portName) {
   badPackets_ = 0;
   haveGains_ = false;
   statusMs_ = -1;
+  sticksMs_ = -1;
   pending_.clear();
   port_.setPortName(portName);
   port_.setBaudRate(QSerialPort::Baud115200);
@@ -107,6 +112,18 @@ void SerialLink::setGains(const PidGains &gains) {
                                     gains.rollP,  gains.rollI,  gains.rollD};
   std::copy(std::begin(values), std::end(values), request.gains);
   sendCommand("Set gains", request);
+}
+
+void SerialLink::setSticks(const Sticks &sticks) {
+  sticks_ = sticks;
+  sticksMs_ = monotonicMs();
+}
+
+void SerialLink::sendUplink() {
+  if (sticksMs_ >= 0 && monotonicMs() - sticksMs_ < kSticksTimeoutMs)
+    send(encodeSticks(txSeq_++, sticks_));
+  else if (++uplinkTick_ % kHeartbeatEvery == 0)
+    send(encodeHeartbeat(txSeq_++));
 }
 
 void SerialLink::saveGains() {

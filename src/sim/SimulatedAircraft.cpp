@@ -14,6 +14,10 @@ constexpr double kOutageFirstS = 40, kOutageEveryS = 75, kOutageLengthS = 1.8;
 constexpr double kAutoDisarmS = 60;
 constexpr double kCruiseSpeed = 15;
 constexpr double kDegToRad = std::numbers::pi / 180.0;
+constexpr double kPilotTimeoutS = 0.2;
+constexpr double kMaxRollDeg = 45.0;
+constexpr double kMaxPitchDeg = 25.0;
+constexpr double kThrottleIdle = 0.05;
 
 void integrate(double &angle, double &rate, double goal, double k, double zeta,
                double disturbance) {
@@ -54,6 +58,13 @@ void SimulatedAircraft::start() {
 
 void SimulatedAircraft::stop() { timer_.stop(); }
 
+void SimulatedAircraft::setSticks(const Sticks &sticks) {
+  if (!isRunning())
+    return;
+  sticks_ = sticks;
+  sticksAt_ = seconds();
+}
+
 // --- Commands ---
 
 void SimulatedAircraft::arm() {
@@ -62,8 +73,12 @@ void SimulatedAircraft::arm() {
       return "aircraft is " + stateName(state_);
     if (batteryV_ < limits::kCells * limits::kCellCritV)
       return "battery too low";
+    if (sticksAt_ >= 0 && seconds() - sticksAt_ < kPilotTimeoutS &&
+        sticks_.throttle > kThrottleIdle)
+      return "throttle not at zero";
     state_ = FlightState::Armed;
     armedAt_ = seconds();
+    throttleUsed_ = false;
     return {};
   });
 }
@@ -125,7 +140,7 @@ void SimulatedAircraft::advanceState(double t) {
     state_ = FlightState::Calibrating;
   else if (state_ == FlightState::Calibrating && t > 2.8)
     state_ = FlightState::Disarmed;
-  else if (state_ == FlightState::Armed && t - armedAt_ > kAutoDisarmS)
+  else if (state_ == FlightState::Armed && !throttleUsed_ && t - armedAt_ > kAutoDisarmS)
     state_ = FlightState::Disarmed;
 }
 
@@ -136,13 +151,22 @@ void SimulatedAircraft::step() {
   const bool stabilize = state_ == FlightState::Stabilize;
   const bool flying = stabilize || state_ == FlightState::Manual;
 
-  const double throttleGoal = flying ? 0.45 + 0.12 * std::sin(0.07 * t) : 0.0;
+  const bool piloted = sticksAt_ >= 0 && t - sticksAt_ < kPilotTimeoutS;
+  const bool motor = isArmed(state_) && state_ != FlightState::FailsafeLong;
+  if (piloted && motor && sticks_.throttle > kThrottleIdle)
+    throttleUsed_ = true;
+
+  const double throttleGoal =
+      piloted ? (motor ? sticks_.throttle : 0.0)
+              : (flying ? 0.45 + 0.12 * std::sin(0.07 * t) : 0.0);
   throttle_ += (throttleGoal - throttle_) * std::min(1.0, 1.5 * kDt);
 
   const double stickRoll =
-      22.0 * std::sin(0.23 * t) + 9.0 * std::sin(0.71 * t + 0.5);
+      piloted ? sticks_.roll * kMaxRollDeg
+              : 22.0 * std::sin(0.23 * t) + 9.0 * std::sin(0.71 * t + 0.5);
   const double stickPitch =
-      5.0 * std::sin(0.17 * t + 1.0) + 2.5 * std::sin(0.53 * t);
+      piloted ? sticks_.pitch * kMaxPitchDeg
+              : 5.0 * std::sin(0.17 * t + 1.0) + 2.5 * std::sin(0.53 * t);
 
   double rollGoal = 0.8, pitchGoal = -1.2; // on the bench: not quite level
   double rollK = 4, pitchK = 4, rollZeta = 1, pitchZeta = 1;

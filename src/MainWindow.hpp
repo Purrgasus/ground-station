@@ -20,6 +20,8 @@ class QPushButton;
 class QStackedWidget;
 class QTimer;
 class ReadoutList;
+class Gamepad;
+class PilotInput;
 class SerialLink;
 class SimulatedAircraft;
 class Toolbar;
@@ -55,6 +57,10 @@ private:
   void onCommandResult(const QString &command, bool accepted,
                        const QString &rejection);
   void onCommandTimeout();
+  void requestArm();
+  void requestDisarm();
+  void requestMode(FlightState mode);
+  void updateController(LinkHealth health);
 
   void setRecording(bool record);
   void setChartsPaused(bool paused);
@@ -62,6 +68,8 @@ private:
   // Data
   SimulatedAircraft *sim_;
   SerialLink *serial_;
+  Gamepad *gamepad_;
+  PilotInput *pilot_;
   QString linkName_;
   EventDetector *events_;
   LinkStats linkStats_;
@@ -98,7 +106,7 @@ private:
   QList<QLabel *> secondaryLabels_;
 
   // Readout rows
-  int rowLink_, rowMode_, rowMotor_;
+  int rowLink_, rowMode_, rowMotor_, rowController_;
   int rowBattery_, rowCell_, rowThrottle_;
   int rowPackets_, rowLoss_, rowUplink_, rowAge_, rowLoop_, rowFlightTime_;
 };

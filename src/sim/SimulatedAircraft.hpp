@@ -6,6 +6,7 @@
 #include <functional>
 #include <random>
 
+#include "protocol/sticks.hpp"
 #include "telemetry/Telemetry.hpp"
 
 class SimulatedAircraft : public QObject {
@@ -23,6 +24,7 @@ public slots:
   void setMode(FlightState mode);
   void setGains(const PidGains &gains);
   void saveGains();
+  void setSticks(const Sticks &sticks);
 
 signals:
   void telemetry(const TelemetrySample &sample);
@@ -48,6 +50,9 @@ private:
   PidGains gains_;
   uint8_t seq_ = 0;
   double armedAt_ = 0;
+  Sticks sticks_;
+  double sticksAt_ = -1;
+  bool throttleUsed_ = false;
   double soc_ = 0; // battery state of charge, 0..1
   double batteryV_ = 0;
   double throttle_ = 0; // 0..1

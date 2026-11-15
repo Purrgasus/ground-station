@@ -9,6 +9,7 @@
 #include "protocol/command.hpp"
 #include "protocol/protocol.hpp"
 #include "protocol/status.hpp"
+#include "protocol/sticks.hpp"
 #include "telemetry/Telemetry.hpp"
 
 class SerialLink : public QObject {
@@ -28,6 +29,7 @@ public slots:
   void setMode(FlightState mode);
   void setGains(const PidGains &gains);
   void saveGains();
+  void setSticks(const Sticks &sticks);
 
 signals:
   void telemetry(const TelemetrySample &sample);
@@ -43,6 +45,7 @@ private:
   void handleReply(const Packet &packet);
   void handleStatus(const Packet &packet);
   void send(const Packet &packet);
+  void sendUplink();
   void sendCommand(const QString &name, CommandRequest request);
 
   QSerialPort port_;
@@ -55,5 +58,8 @@ private:
   bool haveGains_ = false;
   Status status_;
   qint64 statusMs_ = -1;
+  Sticks sticks_;
+  qint64 sticksMs_ = -1;
+  int uplinkTick_ = 0;
   quint32 badPackets_ = 0;
 };

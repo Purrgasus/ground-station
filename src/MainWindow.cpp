@@ -23,6 +23,8 @@
 #include "platform/NativeWindow.hpp"
 #include "sim/SimulatedAircraft.hpp"
 #include "telemetry/EventDetector.hpp"
+#include "platform/Gamepad.hpp"
+#include "telemetry/PilotInput.hpp"
 #include "telemetry/SerialLink.hpp"
 #include "widgets/AlertBanner.hpp"
 #include "widgets/CommandPanel.hpp"
@@ -112,6 +114,8 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
 
   sim_ = new SimulatedAircraft(this);
   serial_ = new SerialLink(this);
+  gamepad_ = new Gamepad(this);
+  pilot_ = new PilotInput(gamepad_, this);
   events_ = new EventDetector(this);
   commandTimeout_ = new QTimer(this);
   commandTimeout_->setSingleShot(true);
@@ -163,6 +167,7 @@ QWidget *MainWindow::buildSidebar() {
   rowLink_ = readouts_->addRow("Link");
   rowMode_ = readouts_->addRow("Mode");
   rowMotor_ = readouts_->addRow("Motor");
+  rowController_ = readouts_->addRow("Controller");
   readouts_->addSection("Power");
   rowBattery_ = readouts_->addRow("Battery");
   rowCell_ = readouts_->addRow("Per cell");
@@ -410,23 +415,38 @@ void MainWindow::wireUp() {
   connect(serial_, &SerialLink::commandResult, this,
           &MainWindow::onCommandResult);
 
-  connect(commands_, &CommandPanel::armRequested, this, [this] {
-    sendCommand("Arm", [this] {
-      sim_->isRunning() ? sim_->arm() : serial_->arm();
-    });
-  });
-  connect(commands_, &CommandPanel::disarmRequested, this, [this] {
-    sendCommand("Disarm", [this] {
-      sim_->isRunning() ? sim_->disarm() : serial_->disarm();
-    });
-  });
+  connect(commands_, &CommandPanel::armRequested, this,
+          &MainWindow::requestArm);
+  connect(commands_, &CommandPanel::disarmRequested, this,
+          &MainWindow::requestDisarm);
   connect(commands_, &CommandPanel::modeRequested, this,
-          [this](FlightState mode) {
-            sendCommand(mode == FlightState::Manual ? "Manual" : "Stabilize",
-                        [this, mode] {
-                          sim_->isRunning() ? sim_->setMode(mode)
-                                            : serial_->setMode(mode);
-                        });
+          &MainWindow::requestMode);
+
+  connect(pilot_, &PilotInput::armRequested, this, &MainWindow::requestArm);
+  connect(pilot_, &PilotInput::disarmRequested, this,
+          &MainWindow::requestDisarm);
+  connect(pilot_, &PilotInput::modeRequested, this, &MainWindow::requestMode);
+  connect(pilot_, &PilotInput::armBlocked, this, [this](const QString &reason) {
+    commands_->setCommandStatus("Arm: " + reason, theme::Level::Warn);
+    log_->add(Severity::Warn, "Arm not sent: " + reason);
+  });
+  connect(pilot_, &PilotInput::sticksChanged, this, [this](const Sticks &s) {
+    if (sim_->isRunning())
+      sim_->setSticks(s);
+    else if (serial_->isOpen())
+      serial_->setSticks(s);
+  });
+  connect(gamepad_, &Gamepad::connectionChanged, this,
+          [this](bool connected, const QString &name) {
+            if (connected) {
+              log_->add(Severity::Info, name + " connected");
+            } else {
+              const bool armed = connected_ && last_ && isArmed(last_->state);
+              log_->add(armed ? Severity::Crit : Severity::Warn,
+                        armed ? "Controller disconnected while armed: the "
+                                "aircraft levels off and cuts throttle"
+                              : "Controller disconnected");
+            }
           });
   connect(tuning_, &TuningPanel::applyRequested, this,
           [this](const PidGains &gains) {
@@ -613,6 +633,7 @@ void MainWindow::refresh() {
     lastTextMs_ = now;
     updateReadouts(now, age, health);
     updateAlert(age, health);
+    updateController(health);
   }
   for (auto *plot : plots_)
     plot->tick();
@@ -750,6 +771,43 @@ void MainWindow::updateAlert(qint64 ageMs, LinkHealth health) {
 }
 
 // --- Commands ---
+
+void MainWindow::requestArm() {
+  sendCommand("Arm", [this] { sim_->isRunning() ? sim_->arm() : serial_->arm(); });
+}
+
+void MainWindow::requestDisarm() {
+  sendCommand("Disarm",
+              [this] { sim_->isRunning() ? sim_->disarm() : serial_->disarm(); });
+}
+
+void MainWindow::requestMode(FlightState mode) {
+  sendCommand(mode == FlightState::Manual ? "Manual" : "Stabilize", [this, mode] {
+    sim_->isRunning() ? sim_->setMode(mode) : serial_->setMode(mode);
+  });
+}
+
+void MainWindow::updateController(LinkHealth health) {
+  using theme::Level;
+  const bool active = pilot_->active();
+  readouts_->setValue(rowController_, active ? gamepad_->name() : "None",
+                      active ? Level::Ok : Level::Off, true);
+
+  QColor light(40, 40, 40);
+  if (connected_ && last_) {
+    const FlightState state = last_->state;
+    if (health == LinkHealth::Lost || health == LinkHealth::Stale ||
+        isFailsafe(state))
+      light = QColor(255, 0, 0);
+    else if (isFlying(state))
+      light = QColor(0, 90, 255);
+    else if (isArmed(state))
+      light = QColor(255, 140, 0);
+    else
+      light = QColor(0, 200, 60);
+  }
+  gamepad_->setLight(light);
+}
 
 void MainWindow::sendCommand(const QString &name,
                              const std::function<void()> &send) {
