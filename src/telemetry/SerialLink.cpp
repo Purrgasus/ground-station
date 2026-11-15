@@ -7,6 +7,7 @@ namespace {
 
 constexpr int kHeartbeatMs = 100;
 constexpr int kConfigRetryMs = 1000;
+constexpr qint64 kStatusTimeoutMs = 1000;
 
 QString reasonText(uint8_t reason) {
   switch (reason) {
@@ -20,6 +21,8 @@ QString reasonText(uint8_t reason) {
     return "unknown command";
   case REASON_FAILED:
     return "failed on the aircraft";
+  case REASON_LOW_BATTERY:
+    return "battery too low or not connected";
   default:
     return "rejected";
   }
@@ -59,6 +62,7 @@ bool SerialLink::open(const QString &portName) {
   reader_ = {};
   badPackets_ = 0;
   haveGains_ = false;
+  statusMs_ = -1;
   pending_.clear();
   port_.setPortName(portName);
   port_.setBaudRate(QSerialPort::Baud115200);
@@ -144,6 +148,8 @@ void SerialLink::handleFrame(const uint8_t *data, size_t size) {
     handleTelemetry(packet);
   else if (packet.type == ACK || packet.type == NACK)
     handleReply(packet);
+  else if (packet.type == STATUS)
+    handleStatus(packet);
 }
 
 void SerialLink::handleTelemetry(const Packet &packet) {
@@ -169,8 +175,21 @@ void SerialLink::handleTelemetry(const Packet &packet) {
                    ? attitude.batteryMv / 1000.0f
                    : std::numeric_limits<float>::quiet_NaN();
   s.uplinkQuality = attitude.linkQuality;
-  s.hasOutputs = false;
+  s.hasOutputs = statusMs_ >= 0 && s.receivedMs - statusMs_ < kStatusTimeoutMs;
+  if (s.hasOutputs) {
+    s.elevator = status_.elevator;
+    s.aileronL = status_.aileronL;
+    s.aileronR = status_.aileronR;
+    s.rudder = status_.rudder;
+    s.throttle = status_.throttle;
+    s.loopHz = status_.loopHz;
+  }
   emit telemetry(s);
+}
+
+void SerialLink::handleStatus(const Packet &packet) {
+  if (decodeStatus(packet, status_))
+    statusMs_ = monotonicMs();
 }
 
 void SerialLink::handleReply(const Packet &packet) {

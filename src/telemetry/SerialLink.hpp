@@ -8,6 +8,7 @@
 #include "protocol/cobs.hpp"
 #include "protocol/command.hpp"
 #include "protocol/protocol.hpp"
+#include "protocol/status.hpp"
 #include "telemetry/Telemetry.hpp"
 
 class SerialLink : public QObject {
@@ -40,6 +41,7 @@ private:
   void handleFrame(const uint8_t *data, size_t size);
   void handleTelemetry(const Packet &packet);
   void handleReply(const Packet &packet);
+  void handleStatus(const Packet &packet);
   void send(const Packet &packet);
   void sendCommand(const QString &name, CommandRequest request);
 
@@ -51,5 +53,7 @@ private:
   uint8_t txSeq_ = 0;
   uint8_t nextCommandId_ = 1;
   bool haveGains_ = false;
+  Status status_;
+  qint64 statusMs_ = -1;
   quint32 badPackets_ = 0;
 };
