@@ -170,6 +170,7 @@ QWidget *MainWindow::buildSidebar() {
   readouts_->addSection("Telemetry");
   rowPackets_ = readouts_->addRow("Packets");
   rowLoss_ = readouts_->addRow("Packet loss");
+  rowUplink_ = readouts_->addRow("Uplink");
   rowAge_ = readouts_->addRow("Data age");
   rowLoop_ = readouts_->addRow("Control loop");
   rowFlightTime_ = readouts_->addRow("Flight time");
@@ -404,21 +405,40 @@ void MainWindow::wireUp() {
     logPreview_->setText(text);
   });
 
-  connect(commands_, &CommandPanel::armRequested, this,
-          [this] { sendCommand("Arm", [this] { sim_->arm(); }); });
-  connect(commands_, &CommandPanel::disarmRequested, this,
-          [this] { sendCommand("Disarm", [this] { sim_->disarm(); }); });
+  connect(serial_, &SerialLink::gainsReported, tuning_,
+          &TuningPanel::setReportedGains);
+  connect(serial_, &SerialLink::commandResult, this,
+          &MainWindow::onCommandResult);
+
+  connect(commands_, &CommandPanel::armRequested, this, [this] {
+    sendCommand("Arm", [this] {
+      sim_->isRunning() ? sim_->arm() : serial_->arm();
+    });
+  });
+  connect(commands_, &CommandPanel::disarmRequested, this, [this] {
+    sendCommand("Disarm", [this] {
+      sim_->isRunning() ? sim_->disarm() : serial_->disarm();
+    });
+  });
   connect(commands_, &CommandPanel::modeRequested, this,
           [this](FlightState mode) {
             sendCommand(mode == FlightState::Manual ? "Manual" : "Stabilize",
-                        [this, mode] { sim_->setMode(mode); });
+                        [this, mode] {
+                          sim_->isRunning() ? sim_->setMode(mode)
+                                            : serial_->setMode(mode);
+                        });
           });
   connect(tuning_, &TuningPanel::applyRequested, this,
           [this](const PidGains &gains) {
-            sendCommand("Set gains", [this, gains] { sim_->setGains(gains); });
+            sendCommand("Set gains", [this, gains] {
+              sim_->isRunning() ? sim_->setGains(gains)
+                                : serial_->setGains(gains);
+            });
           });
   connect(tuning_, &TuningPanel::saveRequested, this, [this] {
-    sendCommand("Save to flash", [this] { sim_->saveGains(); });
+    sendCommand("Save to flash", [this] {
+      sim_->isRunning() ? sim_->saveGains() : serial_->saveGains();
+    });
   });
 
   connect(commandTimeout_, &QTimer::timeout, this,
@@ -681,8 +701,16 @@ void MainWindow::updateReadouts(qint64 now, qint64 ageMs, LinkHealth health) {
                : loss > 5 ? Level::Warn
                           : Level::Off);
     r.setValue(rowFlightTime_, minutesSeconds(flightMs_));
+    const int uplink = s ? s->uplinkQuality : -1;
+    if (uplink >= 0)
+      r.setValue(rowUplink_, QString("%1 %").arg(uplink),
+                 uplink < 50   ? Level::Crit
+                 : uplink < 80 ? Level::Warn
+                               : Level::Off);
+    else
+      r.setValue(rowUplink_, "–");
   } else {
-    for (int row : {rowPackets_, rowLoss_, rowFlightTime_})
+    for (int row : {rowPackets_, rowLoss_, rowUplink_, rowFlightTime_})
       r.setValue(row, "–");
   }
 
@@ -725,14 +753,6 @@ void MainWindow::updateAlert(qint64 ageMs, LinkHealth health) {
 
 void MainWindow::sendCommand(const QString &name,
                              const std::function<void()> &send) {
-  if (!sim_->isRunning()) {
-    commands_->setCommandStatus(
-        name + ": commands over the radio aren't supported yet.",
-        theme::Level::Warn);
-    log_->add(Severity::Warn,
-              name + " not sent: the radio link only carries telemetry so far");
-    return;
-  }
   if (!pendingCommand_.isEmpty()) {
     log_->add(Severity::Warn,
               QString("%1 not sent: still waiting for a reply to %2")

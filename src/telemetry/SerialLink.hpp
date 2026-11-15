@@ -1,9 +1,12 @@
 #pragma once
 
+#include <QHash>
 #include <QObject>
 #include <QSerialPort>
+#include <QTimer>
 
 #include "protocol/cobs.hpp"
+#include "protocol/command.hpp"
 #include "protocol/protocol.hpp"
 #include "telemetry/Telemetry.hpp"
 
@@ -18,15 +21,35 @@ public:
   QString errorString() const { return port_.errorString(); }
   quint32 badFrames() const { return reader_.errors() + badPackets_; }
 
+public slots:
+  void arm();
+  void disarm();
+  void setMode(FlightState mode);
+  void setGains(const PidGains &gains);
+  void saveGains();
+
 signals:
   void telemetry(const TelemetrySample &sample);
+  void gainsReported(const PidGains &gains);
+  void commandResult(const QString &command, bool accepted,
+                     const QString &rejection);
   void failed(const QString &error);
 
 private:
   void readAvailable();
   void handleFrame(const uint8_t *data, size_t size);
+  void handleTelemetry(const Packet &packet);
+  void handleReply(const Packet &packet);
+  void send(const Packet &packet);
+  void sendCommand(const QString &name, CommandRequest request);
 
   QSerialPort port_;
   CobsReader<sizeof(Packet)> reader_;
+  QTimer heartbeat_;
+  QTimer configRequest_;
+  QHash<uint8_t, QString> pending_;
+  uint8_t txSeq_ = 0;
+  uint8_t nextCommandId_ = 1;
+  bool haveGains_ = false;
   quint32 badPackets_ = 0;
 };

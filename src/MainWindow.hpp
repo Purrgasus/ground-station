@@ -100,5 +100,5 @@ private:
   // Readout rows
   int rowLink_, rowMode_, rowMotor_;
   int rowBattery_, rowCell_, rowThrottle_;
-  int rowPackets_, rowLoss_, rowAge_, rowLoop_, rowFlightTime_;
+  int rowPackets_, rowLoss_, rowUplink_, rowAge_, rowLoop_, rowFlightTime_;
 };

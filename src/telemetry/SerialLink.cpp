@@ -3,6 +3,34 @@
 #include "protocol/packet.hpp"
 #include "protocol/telemetry.hpp"
 
+namespace {
+
+constexpr int kHeartbeatMs = 100;
+constexpr int kConfigRetryMs = 1000;
+
+QString reasonText(uint8_t reason) {
+  switch (reason) {
+  case REASON_BAD_STATE:
+    return "not allowed in the current state";
+  case REASON_NOT_READY:
+    return "aircraft not ready";
+  case REASON_BAD_ARGUMENT:
+    return "invalid value";
+  case REASON_UNKNOWN_COMMAND:
+    return "unknown command";
+  case REASON_FAILED:
+    return "failed on the aircraft";
+  default:
+    return "rejected";
+  }
+}
+
+PidGains toGains(const float (&g)[GAIN_COUNT]) {
+  return {g[0], g[1], g[2], g[3], g[4], g[5]};
+}
+
+} // namespace
+
 SerialLink::SerialLink(QObject *parent) : QObject(parent) {
   connect(&port_, &QSerialPort::readyRead, this, &SerialLink::readAvailable);
   connect(&port_, &QSerialPort::errorOccurred, this,
@@ -10,26 +38,92 @@ SerialLink::SerialLink(QObject *parent) : QObject(parent) {
             if (error != QSerialPort::ResourceError || !port_.isOpen())
               return;
             const QString message = port_.errorString();
-            port_.close();
+            close();
             emit failed(message);
           });
+
+  heartbeat_.setInterval(kHeartbeatMs);
+  connect(&heartbeat_, &QTimer::timeout, this,
+          [this] { send(encodeHeartbeat(txSeq_++)); });
+
+  configRequest_.setInterval(kConfigRetryMs);
+  connect(&configRequest_, &QTimer::timeout, this, [this] {
+    CommandRequest request;
+    request.command = CMD_GET_CONFIG;
+    sendCommand({}, request);
+  });
 }
 
 bool SerialLink::open(const QString &portName) {
   close();
   reader_ = {};
   badPackets_ = 0;
+  haveGains_ = false;
+  pending_.clear();
   port_.setPortName(portName);
   port_.setBaudRate(QSerialPort::Baud115200);
   if (!port_.open(QIODevice::ReadWrite))
     return false;
   port_.setDataTerminalReady(true);
+  heartbeat_.start();
+  configRequest_.start();
   return true;
 }
 
 void SerialLink::close() {
+  heartbeat_.stop();
+  configRequest_.stop();
   if (port_.isOpen())
     port_.close();
+}
+
+void SerialLink::arm() {
+  CommandRequest request;
+  request.command = CMD_ARM;
+  sendCommand("Arm", request);
+}
+
+void SerialLink::disarm() {
+  CommandRequest request;
+  request.command = CMD_DISARM;
+  sendCommand("Disarm", request);
+}
+
+void SerialLink::setMode(FlightState mode) {
+  CommandRequest request;
+  request.command = CMD_SET_MODE;
+  request.mode = static_cast<uint8_t>(mode);
+  sendCommand(mode == FlightState::Manual ? "Manual" : "Stabilize", request);
+}
+
+void SerialLink::setGains(const PidGains &gains) {
+  CommandRequest request;
+  request.command = CMD_SET_GAINS;
+  const float values[GAIN_COUNT] = {gains.pitchP, gains.pitchI, gains.pitchD,
+                                    gains.rollP,  gains.rollI,  gains.rollD};
+  std::copy(std::begin(values), std::end(values), request.gains);
+  sendCommand("Set gains", request);
+}
+
+void SerialLink::saveGains() {
+  CommandRequest request;
+  request.command = CMD_SAVE_CONFIG;
+  sendCommand("Save to flash", request);
+}
+
+void SerialLink::sendCommand(const QString &name, CommandRequest request) {
+  request.id = nextCommandId_++;
+  pending_.insert(request.id, name);
+  send(encodeCommand(txSeq_++, request));
+}
+
+void SerialLink::send(const Packet &packet) {
+  if (!port_.isOpen())
+    return;
+  uint8_t frame[PACKET_FRAME_MAX];
+  const size_t size = cobsFrame(reinterpret_cast<const uint8_t *>(&packet),
+                                sizeof(packet), frame);
+  port_.write(reinterpret_cast<const char *>(frame), qint64(size));
 }
 
 void SerialLink::readAvailable() {
@@ -46,7 +140,13 @@ void SerialLink::handleFrame(const uint8_t *data, size_t size) {
     badPackets_++;
     return;
   }
+  if (packet.type == TELEMETRY)
+    handleTelemetry(packet);
+  else if (packet.type == ACK || packet.type == NACK)
+    handleReply(packet);
+}
 
+void SerialLink::handleTelemetry(const Packet &packet) {
   Attitude attitude;
   if (!decodeAttitude(packet, attitude))
     return;
@@ -68,6 +168,26 @@ void SerialLink::handleFrame(const uint8_t *data, size_t size) {
   s.batteryV = attitude.batteryMv > 0
                    ? attitude.batteryMv / 1000.0f
                    : std::numeric_limits<float>::quiet_NaN();
+  s.uplinkQuality = attitude.linkQuality;
   s.hasOutputs = false;
   emit telemetry(s);
+}
+
+void SerialLink::handleReply(const Packet &packet) {
+  CommandReply reply;
+  if (!decodeReply(packet, reply))
+    return;
+
+  if (reply.hasGains) {
+    emit gainsReported(toGains(reply.gains));
+    if (reply.command == CMD_GET_CONFIG) {
+      haveGains_ = true;
+      configRequest_.stop();
+    }
+  }
+
+  const QString name = pending_.take(reply.id);
+  if (!name.isEmpty())
+    emit commandResult(name, reply.accepted,
+                       reply.accepted ? QString() : reasonText(reply.reason));
 }
