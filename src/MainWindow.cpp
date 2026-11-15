@@ -17,11 +17,13 @@
 #include <QTimer>
 #include <QVBoxLayout>
 #include <algorithm>
+#include <cmath>
 
 #include "Theme.hpp"
 #include "platform/NativeWindow.hpp"
 #include "sim/SimulatedAircraft.hpp"
 #include "telemetry/EventDetector.hpp"
+#include "telemetry/SerialLink.hpp"
 #include "widgets/AlertBanner.hpp"
 #include "widgets/CommandPanel.hpp"
 #include "widgets/EventLog.hpp"
@@ -109,6 +111,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
   setMinimumSize(1180, 760);
 
   sim_ = new SimulatedAircraft(this);
+  serial_ = new SerialLink(this);
   events_ = new EventDetector(this);
   commandTimeout_ = new QTimer(this);
   commandTimeout_->setSingleShot(true);
@@ -386,6 +389,12 @@ void MainWindow::wireUp() {
           &QStackedWidget::setCurrentIndex);
 
   connect(sim_, &SimulatedAircraft::telemetry, this, &MainWindow::onTelemetry);
+  connect(serial_, &SerialLink::telemetry, this, &MainWindow::onTelemetry);
+  connect(serial_, &SerialLink::failed, this, [this](const QString &error) {
+    log_->add(Severity::Crit,
+              QString("%1 disconnected: %2").arg(linkName_, error));
+    disconnectLink();
+  });
   connect(sim_, &SimulatedAircraft::gainsReported, tuning_,
           &TuningPanel::setReportedGains);
   connect(sim_, &SimulatedAircraft::commandResult, this,
@@ -483,24 +492,24 @@ void MainWindow::applyTheme() {
 // --- Connection ---
 
 void MainWindow::connectTo(const QString &port) {
-  if (port != Toolbar::kSimulatorPort) {
-    log_->add(
-        Severity::Warn,
-        QString(
-            "%1: the serial link isn't written yet. Choose Simulator for now.")
-            .arg(port));
+  resetSession();
+  if (port == Toolbar::kSimulatorPort) {
+    sim_->start();
+  } else if (!serial_->open(port)) {
+    log_->add(Severity::Crit, QString("Couldn't open %1: %2")
+                                  .arg(port, serial_->errorString()));
     return;
   }
 
-  resetSession();
+  linkName_ = port;
   connected_ = true;
   toolbar_->setConnected(true);
-  sim_->start();
-  log_->add(Severity::Info, "Connected to the simulator");
+  log_->add(Severity::Info, "Connected to " + port);
 }
 
 void MainWindow::disconnectLink() {
   sim_->stop();
+  serial_->close();
   setRecording(false);
   connected_ = false;
   pendingCommand_.clear();
@@ -573,7 +582,7 @@ void MainWindow::refresh() {
                          last_->rudder, last_->throttle);
   }
   horizon_->setDataAge(age);
-  outputs_->setActive(live);
+  outputs_->setActive(live && last_->hasOutputs);
   commands_->setLinkLive(live);
   commands_->setFlightState(state);
   tuning_->setLinkLive(live);
@@ -601,19 +610,19 @@ void MainWindow::updateReadouts(qint64 now, qint64 ageMs, LinkHealth health) {
     break;
   case LinkHealth::Waiting:
     r.setValue(rowLink_, "Waiting", Level::Warn, true);
-    toolbar_->setSubtitle("Simulator · Waiting for telemetry", Level::Off);
+    toolbar_->setSubtitle(linkName_ + " · Waiting for telemetry", Level::Off);
     break;
   case LinkHealth::Live:
     r.setValue(rowLink_, "Live", Level::Ok, true);
-    toolbar_->setSubtitle("Simulator · Live", Level::Off);
+    toolbar_->setSubtitle(linkName_ + " · Live", Level::Off);
     break;
   case LinkHealth::Stale:
     r.setValue(rowLink_, "Delayed", Level::Warn, true);
-    toolbar_->setSubtitle("Simulator · Telemetry delayed", Level::Warn);
+    toolbar_->setSubtitle(linkName_ + " · Telemetry delayed", Level::Warn);
     break;
   case LinkHealth::Lost:
     r.setValue(rowLink_, "Lost", Level::Crit, true);
-    toolbar_->setSubtitle("Simulator · Link lost", Level::Crit);
+    toolbar_->setSubtitle(linkName_ + " · Link lost", Level::Crit);
     break;
   }
 
@@ -635,16 +644,28 @@ void MainWindow::updateReadouts(qint64 now, qint64 ageMs, LinkHealth health) {
     const Level batteryLevel = cell < limits::kCellCritV   ? Level::Crit
                                : cell < limits::kCellWarnV ? Level::Warn
                                                            : Level::Off;
-    r.setValue(rowBattery_, QString("%1 V").arg(s->batteryV, 0, 'f', 2),
-               batteryLevel);
-    r.setValue(
-        rowCell_,
-        QString("%1 V · %2 %").arg(cell, 0, 'f', 2).arg(qRound(charge * 100)),
-        batteryLevel);
-    r.setValue(rowThrottle_, QString("%1 %").arg(std::clamp(
-                                 (s->throttle - 1000) / 10, 0, 100)));
-    r.setValue(rowLoop_, QString("%1 Hz").arg(s->loopHz),
-               s->loopHz < 95 ? Level::Warn : Level::Off);
+    if (std::isnan(s->batteryV)) {
+      r.setValue(rowBattery_, "–");
+      r.setValue(rowCell_, "–");
+    } else {
+      r.setValue(rowBattery_, QString("%1 V").arg(s->batteryV, 0, 'f', 2),
+                 batteryLevel);
+      r.setValue(rowCell_,
+                 QString("%1 V · %2 %")
+                     .arg(cell, 0, 'f', 2)
+                     .arg(qRound(charge * 100)),
+                 batteryLevel);
+    }
+    if (s->hasOutputs)
+      r.setValue(rowThrottle_, QString("%1 %").arg(std::clamp(
+                                   (s->throttle - 1000) / 10, 0, 100)));
+    else
+      r.setValue(rowThrottle_, "–");
+    if (s->loopHz > 0)
+      r.setValue(rowLoop_, QString("%1 Hz").arg(s->loopHz),
+                 s->loopHz < 95 ? Level::Warn : Level::Off);
+    else
+      r.setValue(rowLoop_, "–");
   } else {
     for (int row : {rowMode_, rowBattery_, rowCell_, rowThrottle_, rowLoop_})
       r.setValue(row, "–");
@@ -704,6 +725,14 @@ void MainWindow::updateAlert(qint64 ageMs, LinkHealth health) {
 
 void MainWindow::sendCommand(const QString &name,
                              const std::function<void()> &send) {
+  if (!sim_->isRunning()) {
+    commands_->setCommandStatus(
+        name + ": commands over the radio aren't supported yet.",
+        theme::Level::Warn);
+    log_->add(Severity::Warn,
+              name + " not sent: the radio link only carries telemetry so far");
+    return;
+  }
   if (!pendingCommand_.isEmpty()) {
     log_->add(Severity::Warn,
               QString("%1 not sent: still waiting for a reply to %2")

@@ -35,6 +35,7 @@ struct TelemetrySample {
 
   float batteryV = 0;
   uint16_t loopHz = 0;
+  bool hasOutputs = true;
 };
 
 struct PidGains {

@@ -20,6 +20,7 @@ class QPushButton;
 class QStackedWidget;
 class QTimer;
 class ReadoutList;
+class SerialLink;
 class SimulatedAircraft;
 class Toolbar;
 class TuningPanel;
@@ -60,6 +61,8 @@ private:
 
   // Data
   SimulatedAircraft *sim_;
+  SerialLink *serial_;
+  QString linkName_;
   EventDetector *events_;
   LinkStats linkStats_;
   TelemetryRecorder recorder_;
